@@ -1,0 +1,259 @@
+<!DOCTYPE html> 
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Orbital Exhaust</title>
+<style>
+body { margin:0; overflow:hidden; background:black; color:white; font-family:Arial; }
+canvas { display:block; }
+#hudMsg {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%,-50%);
+  font-size: 2em;
+  color: red;
+  display: none;
+}
+button, #controls {
+  position: absolute;
+  top: 10px;
+  z-index: 10;
+}
+#startPauseBtn { left: 10px; }
+#resetBtn { left: 100px; }
+#controls { left: 200px; color: white; }
+#instructions {
+  position: absolute;
+  bottom: 10px;
+  left: 10px;
+  color: white;
+  font-size: 1em;
+}
+</style>
+</head>
+<body>
+  <button id="startPauseBtn">Start</button>
+  <button id="resetBtn">Reset</button>
+  <div id="controls">
+    Exhaust Speed: <input type="range" id="exhaustSlider" min="20" max="200" value="80">
+    <span id="exhaustValue">80</span>
+  </div>
+  <div id="hudMsg">Out of fuel!</div>
+  <div id="instructions">Press <b>W</b> for prograde thrust, <b>S</b> for retrograde thrust.</div>
+  <canvas id="canvas"></canvas>
+<script>
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+const cx = canvas.width/2;
+const cy = canvas.height/2;
+
+// Physics
+const mu = 2000000;
+const dt = 0.05;
+const pixelMass = 0.05;
+const shipMass = 100;
+const numPix = parseInt(shipMass / pixelMass);
+let exhaustSpeed = 80;
+const pixLife = 50;
+let shipRadius = 10;
+const pixRadius = Math.sqrt(Math.PI * shipRadius*shipRadius / numPix);
+
+// Controls UI
+const btn = document.getElementById("startPauseBtn");
+const resetBtn = document.getElementById("resetBtn");
+const hudMsg = document.getElementById("hudMsg");
+const exhaustSlider = document.getElementById("exhaustSlider");
+const exhaustValue = document.getElementById("exhaustValue");
+
+let running = false;
+
+btn.addEventListener("click", () => {
+  running = !running;
+  btn.textContent = running ? "Pause" : "Start";
+});
+resetBtn.addEventListener("click", initShip);
+exhaustSlider.addEventListener("input", () => {
+  exhaustSpeed = parseInt(exhaustSlider.value);
+  exhaustValue.textContent = exhaustSpeed;
+});
+
+// Ship + exhaust
+let ship, exhaust;
+function initShip() {
+  running = false;
+  btn.textContent = "Start";
+  hudMsg.style.display = "none";
+
+  ship = { x:300, y:0, vx:0, vy:90, mass:shipMass, pixelsVisual:[] };
+  shipRadius = 10;
+  exhaust = [];
+
+  for (let i=0;i<numPix;i++){
+    const angle = Math.random()*Math.PI*2;
+    const r = Math.random()*shipRadius;
+    ship.pixelsVisual.push({dx:Math.cos(angle)*r, dy:Math.sin(angle)*r});
+  }
+}
+initShip();
+
+// ---- Stars ----
+const stars = [];
+(function initStars(){
+  const colors = ["white","white","white","yellow","orange","lightblue"];
+  const N = 300;
+  for (let i=0;i<N;i++){
+    stars.push({
+      x: Math.random()*canvas.width,
+      y: Math.random()*canvas.height,
+      c: colors[Math.floor(Math.random()*colors.length)],
+      r: Math.random()*0.9 + 0.3
+    });
+  }
+})();
+function drawStars(){
+  for (const s of stars){
+    ctx.fillStyle = s.c;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI*2);
+    ctx.fill();
+  }
+}
+
+// Controls
+let keys = {};
+document.addEventListener("keydown", e=>keys[e.key]=true);
+document.addEventListener("keyup", e=>keys[e.key]=false);
+
+// RK4
+function derivatives(obj){
+  const r = Math.hypot(obj.x,obj.y);
+  return { dx: obj.vx, dy: obj.vy, dvx: -mu*obj.x/(r*r*r), dvy: -mu*obj.y/(r*r*r) };
+}
+function rk4Step(obj){
+  const k1=derivatives(obj);
+  const s2={x:obj.x+k1.dx*dt/2, y:obj.y+k1.dy*dt/2, vx:obj.vx+k1.dvx*dt/2, vy:obj.vy+k1.dvy*dt/2};
+  const k2=derivatives(s2);
+  const s3={x:obj.x+k2.dx*dt/2, y:obj.y+k2.dy*dt/2, vx:obj.vx+k2.dvx*dt/2, vy:obj.vy+k2.dvy*dt/2};
+  const k3=derivatives(s3);
+  const s4={x:obj.x+k3.dx*dt, y:obj.y+k3.dy*dt, vx:obj.vx+k3.dvx*dt, vy:obj.vy+k3.dvy*dt};
+  const k4=derivatives(s4);
+  obj.x += dt/6*(k1.dx+2*k2.dx+2*k3.dx+k4.dx);
+  obj.y += dt/6*(k1.dy+2*k2.dy+2*k3.dy+k4.dy);
+  obj.vx+=dt/6*(k1.dvx+2*k2.dvx+2*k3.dvx+k4.dvx);
+  obj.vy+=dt/6*(k1.dvy+2*k2.dvy+2*k3.dvy+k4.dvy);
+}
+
+// Eject pixel
+function ejectPixel(dirx, diry){
+  if(ship.pixelsVisual.length===0) return;
+  const p=ship.pixelsVisual.pop();
+  const angleSpread=(Math.random()-0.5)*Math.PI/12;
+  const angle=Math.atan2(diry,dirx)+angleSpread;
+  const speed=exhaustSpeed*(0.8+Math.random()*0.4);
+  exhaust.push({x:ship.x+p.dx, y:ship.y+p.dy, vx:ship.vx+Math.cos(angle)*speed, vy:ship.vy+Math.sin(angle)*speed, life:pixLife});
+  ship.vx -= Math.cos(angle)*pixelMass/ship.mass*speed;
+  ship.vy -= Math.sin(angle)*pixelMass/ship.mass*speed;
+  ship.mass -= pixelMass;
+  shipRadius -= pixRadius;
+}
+
+// Orbit
+function drawOrbit() {
+  const r = [ship.x, ship.y];
+  const v = [ship.vx, ship.vy];
+  const rMag = Math.hypot(...r);
+  const vMag = Math.hypot(...v);
+
+  const h = r[0]*v[1] - r[1]*v[0];
+  const eps = vMag*vMag/2 - mu/rMag;
+  if (eps >= 0) return;
+
+  const a = -mu/(2*eps);
+  const eVecX = (v[1]*h)/mu - r[0]/rMag;
+  const eVecY = (-v[0]*h)/mu - r[1]/rMag;
+  const e = Math.hypot(eVecX, eVecY);
+  const thetaP = Math.atan2(eVecY, eVecX);
+
+  ctx.strokeStyle = "rgba(0,255,0,0.5)";
+  ctx.beginPath();
+  const steps = 200;
+  for (let i = 0; i <= steps; i++) {
+    const theta = i * 2 * Math.PI / steps;
+    const rOrbit = a*(1 - e*e)/(1 + e * Math.cos(theta - thetaP));
+    const xOrbit = rOrbit * Math.cos(theta);
+    const yOrbit = rOrbit * Math.sin(theta);
+    if (i === 0) ctx.moveTo(cx + xOrbit, cy + yOrbit);
+    else ctx.lineTo(cx + xOrbit, cy + yOrbit);
+  }
+  ctx.stroke();
+}
+
+// Update
+function update(){
+  if (ship.pixelsVisual.length < 5) {
+    running = false;
+    hudMsg.style.display = "block";
+    hudMsg.textContent = "Out of fuel!";
+    return;
+  }
+
+  const vmag=Math.hypot(ship.vx,ship.vy);
+  if(vmag>0 && ship.pixelsVisual.length>0){
+    const vxn=ship.vx/vmag, vyn=ship.vy/vmag;
+    if(keys["w"]) ejectPixel(-vxn,-vyn);
+    if(keys["s"]) ejectPixel(vxn,vyn);
+  }
+
+  rk4Step(ship);
+
+  for (let i = exhaust.length - 1; i >= 0; i--) {
+    const p = exhaust[i];
+    const r = Math.hypot(p.x, p.y);
+    if (r <= 30) { exhaust.splice(i, 1); continue; }
+    const ax = -mu * p.x / (r * r * r);
+    const ay = -mu * p.y / (r * r * r);
+    p.vx += ax * dt;
+    p.vy += ay * dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.life--;
+    if (p.life <= 0) exhaust.splice(i, 1);
+  }
+  if (Math.hypot(ship.x, ship.y) <= 30) {
+    running = false;
+    hudMsg.style.display = "block";
+    hudMsg.textContent = "Ship crashed!";
+  }
+}
+
+// Draw
+function draw(){
+  ctx.fillStyle="black"; ctx.fillRect(0,0,canvas.width,canvas.height);
+  drawStars();
+  ctx.fillStyle="blue"; ctx.beginPath(); ctx.arc(cx,cy,30,0,2*Math.PI); ctx.fill();
+  drawOrbit();
+
+  ctx.fillStyle="white";
+  for(const p of ship.pixelsVisual){ ctx.beginPath(); ctx.arc(cx+ship.x+p.dx, cy+ship.y+p.dy, 1,0,2*Math.PI); ctx.fill(); }
+  ctx.fillStyle="orange";
+  for(const p of exhaust){ ctx.beginPath(); ctx.arc(cx+p.x, cy+p.y, 1,0,2*Math.PI); ctx.fill(); }
+
+  const h = ship.x*ship.vy - ship.y*ship.vx;
+  const eps = (ship.vx**2 + ship.vy**2)/2 - mu/Math.hypot(ship.x,ship.y);
+  ctx.fillStyle="white";
+  ctx.fillText(`Ship pixels: ${ship.pixelsVisual.length}  Mass: ${ship.mass.toFixed(2)}`,20,40);
+  ctx.fillText(`Exhaust speed: ${exhaustSpeed}`,20,60);
+  ctx.fillText(`Position: (${ship.x.toFixed(1)}, ${ship.y.toFixed(1)})`,20,80);
+  ctx.fillText(`Angular momentum: ${h.toFixed(2)}`,20,100);
+  ctx.fillText(`Energy: ${eps.toFixed(2)}`,20,120);
+}
+
+// Loop
+function loop(){ if(running) update(); draw(); requestAnimationFrame(loop); }
+loop();
+</script>
+</body>
+</html>
